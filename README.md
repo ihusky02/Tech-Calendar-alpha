@@ -2,24 +2,21 @@
   <img src="icons/harbour-tech-calendar-512.png" alt="Tech-Calendar Icon" width="128" />
 </p>
 
-<h1 align="center">Tech-Calendar</h1>
+<h1 align="center">Tech-Calendar (Alpha)</h1>
 
 <p align="center">
-  A clean, native calendar app for Sailfish OS — built with Silica and mKCal.
+  Early test builds for <strong>Tech-Calendar</strong> — a clean, native Sailfish OS calendar app.
 </p>
 
 ---
 
-**Tech-Calendar** (`harbour-tech-calendar`) is a native Sailfish OS calendar built for everyday speed and readability. It plugs straight into Sailfish OS's built-in calendar storage (`org.nemomobile.calendar` / `mKCal`), so your existing local calendars, Google Calendar, and CalDAV accounts work out of the box with two-way sync and native reminders.
+This repository is the **Alpha testing channel** for **Tech-Calendar** (`harbour-tech-calendar`). New features, UI changes, and fixes land here first so they can be tested on real Sailfish OS devices before being promoted to the stable repository.
 
-### What's inside
-- **Flexible views:** Switch easily between Agenda, Month, 3-Day, Week, and Day views.
-- **Native Sailfish sync:** Works with the Google Calendar and CalDAV accounts already configured in Sailfish OS.
-- **Lightweight by design:** Pure QML/Silica UI with a tiny on-demand Python helper — no heavy background services.
+- **Looking for verified, stable releases?** Head over to [ihusky02/Tech-Calendar](https://github.com/ihusky02/Tech-Calendar).
+- **Expect rough edges here:** Alpha builds may change quickly or contain bugs while new views and sync improvements are being tested.
 
-### Release channels
-- **Stable (`Tech-Calendar`)** — Only tested, verified releases land here.
-- **Alpha (`Tech-Calendar-alpha`)** — Early test builds and experimental changes live at [ihusky02/Tech-Calendar-alpha](https://github.com/ihusky02/Tech-Calendar-alpha).
+### About Tech-Calendar
+A native Sailfish OS Silica calendar built on `org.nemomobile.calendar` (`mKCal`), offering Agenda, Month, 3-Day, Week, and Day views alongside two-way sync with existing Sailfish OS Google Calendar and CalDAV accounts plus native reminders.
 
 ## Built with AI & Vibe Coding
 
