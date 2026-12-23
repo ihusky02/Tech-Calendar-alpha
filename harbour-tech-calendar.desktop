@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Tech-Calendar
+Comment=Native modern Sailfish OS calendar with Agenda, Month, 3-Day/Week, and Day views
+Icon=harbour-tech-calendar
+Exec=sailfish-qml harbour-tech-calendar
+Categories=Office;Calendar;
+MimeType=text/calendar;
+
+[X-Sailjail]
+Permissions=Calendar;Contacts;Privileged;Ambience;UserDirs;Documents;Downloads;Internet
+OrganizationName=org.techcalendar
+ApplicationName=TechCalendar
