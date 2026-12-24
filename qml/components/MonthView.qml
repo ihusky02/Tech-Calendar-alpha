@@ -310,11 +310,15 @@ SilicaFlickable {
                         visible: !modelData.readOnly
                         text: appWindow.tr("delete_event")
                         onClicked: {
-                            var uid = modelData.event.uniqueId
-                            var recId = modelData.event.recurrenceId
+                            var instId = modelData.event.instanceId
                             var startT = modelData.occurrence ? modelData.occurrence.startTime : new Date()
+                            var isRecur = modelData.event.recur !== CalendarEvent.RecurOnce
                             dayEvItem.remorseAction(appWindow.tr("deleting_event"), function() {
-                                Calendar.remove(uid, recId, startT)
+                                if (isRecur) {
+                                    Calendar.remove(instId, startT)
+                                } else {
+                                    Calendar.removeAll(instId)
+                                }
                                 appWindow.toastMessage(appWindow.tr("event_deleted"))
                             })
                         }

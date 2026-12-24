@@ -55,11 +55,15 @@ Page {
                     visible: model.event && !model.event.readOnly
                     text: appWindow.tr("delete_event")
                     onClicked: {
-                        var uid = model.event.uniqueId
-                        var recId = model.event.recurrenceId
+                        var instId = model.event.instanceId
                         var startT = model.occurrence ? model.occurrence.startTime : new Date()
+                        var isRecur = model.event.recur !== CalendarEvent.RecurOnce
                         eventItem.remorseAction(appWindow.tr("deleting_event"), function() {
-                            Calendar.remove(uid, recId, startT)
+                            if (isRecur) {
+                                Calendar.remove(instId, startT)
+                            } else {
+                                Calendar.removeAll(instId)
+                            }
                             appWindow.toastMessage(appWindow.tr("event_deleted"))
                         })
                     }

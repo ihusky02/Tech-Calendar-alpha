@@ -28,6 +28,8 @@ ApplicationWindow {
     property bool syncing: false
 
     // GitHub Auto-Updater state
+    property string updateChannel: "stable"
+    property string updateRepo: "ihusky02/Tech-Calendar"
     property bool updateAvailable: false
     property string latestVersion: ""
     property string latestTag: ""
@@ -177,6 +179,8 @@ ApplicationWindow {
             setHandler("updateCheckFinished", function(res) {
                 appWindow.updateChecking = false
                 if (!res) return
+                if (res.channel) appWindow.updateChannel = res.channel
+                if (res.repo) appWindow.updateRepo = res.repo
                 if (res.currentVersion) appWindow.appVersion = res.currentVersion
                 appWindow.updateAvailable = !!res.hasUpdate
                 appWindow.latestVersion = res.latestVersion || appWindow.appVersion
@@ -224,6 +228,7 @@ ApplicationWindow {
                     }
                 })
                 appWindow.loadSettings()
+                appWindow.refreshUpdateChannel()
                 var q = appWindow._pendingCalls.slice()
                 appWindow._pendingCalls = []
                 for (var i = 0; i < q.length; i++) q[i]()
@@ -265,6 +270,33 @@ ApplicationWindow {
         syncing = true
         toastMessage(tr("sync_started"))
         callBackend("trigger_buteo_sync", [])
+    }
+
+    function refreshUpdateChannel(cb) {
+        callBackend("get_update_channel", [], function(res) {
+            if (res && res.channel) {
+                appWindow.updateChannel = res.channel
+                appWindow.updateRepo = res.repo || "ihusky02/Tech-Calendar"
+                appWindow.latestHtmlUrl = "https://github.com/" + appWindow.updateRepo + "/releases"
+            }
+            if (cb) cb(res)
+        })
+    }
+
+    function setUpdateChannel(channel, cb) {
+        callBackend("set_update_channel", [channel], function(res) {
+            if (res && res.channel) {
+                appWindow.updateChannel = res.channel
+                appWindow.updateRepo = res.repo || "ihusky02/Tech-Calendar"
+                appWindow.latestHtmlUrl = "https://github.com/" + appWindow.updateRepo + "/releases"
+                appWindow.updateAvailable = false
+                appWindow.updateStatusText = ""
+                appWindow.toastMessage(appWindow.trFmt("channel_switched", {
+                    channel: res.channel === "alpha" ? "Alpha" : "Stable"
+                }))
+            }
+            if (cb) cb(res)
+        })
     }
 
     function checkForUpdates(force) {

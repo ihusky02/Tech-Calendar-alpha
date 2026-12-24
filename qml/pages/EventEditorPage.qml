@@ -116,7 +116,9 @@ Dialog {
 
     onAccepted: {
         try {
-            var mod = sourceEvent ? Calendar.createModification(sourceEvent) : Calendar.createNewEvent()
+            var mod = sourceEvent
+                      ? (sourceOccurrence ? Calendar.createModification(sourceEvent, sourceOccurrence) : Calendar.createModification(sourceEvent))
+                      : Calendar.createNewEvent()
             if (!mod) {
                 appWindow.toastMessage(appWindow.tr("event_save_failed"))
                 return

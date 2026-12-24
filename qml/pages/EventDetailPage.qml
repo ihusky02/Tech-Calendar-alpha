@@ -22,11 +22,15 @@ Page {
             MenuItem {
                 text: appWindow.tr("delete_event")
                 onClicked: {
-                    var uid = eventObj.uniqueId
-                    var recId = eventObj.recurrenceId
+                    var instId = eventObj.instanceId
                     var startT = occurrenceObj ? occurrenceObj.startTime : new Date()
+                    var isRecur = eventObj.recur !== CalendarEvent.RecurOnce
                     remorse.execute(appWindow.tr("deleting_event"), function() {
-                        Calendar.remove(uid, recId, startT)
+                        if (isRecur) {
+                            Calendar.remove(instId, startT)
+                        } else {
+                            Calendar.removeAll(instId)
+                        }
                         appWindow.toastMessage(appWindow.tr("event_deleted"))
                         pageStack.pop()
                     })

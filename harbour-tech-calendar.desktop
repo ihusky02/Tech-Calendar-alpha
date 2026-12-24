@@ -8,6 +8,6 @@ Categories=Office;Calendar;
 MimeType=text/calendar;
 
 [X-Sailjail]
-Permissions=Calendar;Contacts;Privileged;Ambience;UserDirs;Documents;Downloads;Internet
+Permissions=Calendar;Synchronization;Accounts;Contacts;Ambience;UserDirs;Documents;Downloads;Internet
 OrganizationName=org.techcalendar
 ApplicationName=TechCalendar

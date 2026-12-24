@@ -24,9 +24,15 @@ Page {
         }
         defaultViewCombo.currentIndex = vIdx
         firstDayCombo.currentIndex = appWindow.firstDayOfWeek === 0 ? 1 : 0
+        channelCombo.currentIndex = appWindow.updateChannel === "alpha" ? 1 : 0
     }
 
-    Component.onCompleted: syncCombos()
+    Component.onCompleted: {
+        syncCombos()
+        appWindow.refreshUpdateChannel(function() {
+            channelCombo.currentIndex = appWindow.updateChannel === "alpha" ? 1 : 0
+        })
+    }
 
     SilicaFlickable {
         anchors.fill: parent
@@ -107,7 +113,22 @@ Page {
 
             DetailItem {
                 label: appWindow.tr("version_label")
-                value: "v" + appWindow.appVersion
+                value: "v" + appWindow.appVersion + " (" + (appWindow.updateChannel === "alpha" ? "Alpha" : "Stable") + ")"
+            }
+
+            ComboBox {
+                id: channelCombo
+                label: appWindow.tr("update_channel_label")
+                menu: ContextMenu {
+                    MenuItem {
+                        text: appWindow.tr("channel_stable")
+                        onClicked: appWindow.setUpdateChannel("stable")
+                    }
+                    MenuItem {
+                        text: appWindow.tr("channel_alpha")
+                        onClicked: appWindow.setUpdateChannel("alpha")
+                    }
+                }
             }
 
             Label {

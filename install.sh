@@ -14,10 +14,10 @@ if [ $# -ge 1 ] && [ "$1" != "--local" ]; then
     REMOTE="$1"
     echo "[1/3] Uploading Tech-Calendar to ${REMOTE}..."
     ssh "$REMOTE" "rm -rf /tmp/${APP_NAME}-install && mkdir -p /tmp/${APP_NAME}-install"
-    tar -cf - --exclude='.git' --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' -C "${APP_DIR}" . \
+    COPYFILE_DISABLE=1 tar -cf - --exclude='.git' --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' --exclude='._*' -C "${APP_DIR}" . \
         | ssh "$REMOTE" "tar -xf - -C /tmp/${APP_NAME}-install"
     echo "[2/3] Running installer on device..."
-    ssh -t "$REMOTE" "chmod +x /tmp/${APP_NAME}-install/install.sh && /tmp/${APP_NAME}-install/install.sh --local"
+    ssh "$REMOTE" "chmod +x /tmp/${APP_NAME}-install/install.sh && /tmp/${APP_NAME}-install/install.sh --local"
     echo "[3/3] Cleaning up temporary files..."
     ssh "$REMOTE" "rm -rf /tmp/${APP_NAME}-install"
     exit 0

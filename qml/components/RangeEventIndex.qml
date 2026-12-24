@@ -30,13 +30,14 @@ Item {
 
     function rebuildNow() {
         var collected = []
-        var n = collector.count
+        var n = rangeModel.count
         for (var i = 0; i < n; i++) {
-            var it = collector.itemAt(i)
-            if (it && it.eventObj && it.occurrenceObj) {
+            var ev = rangeModel.get(i, AgendaModel.EventObjectRole)
+            var occ = rangeModel.get(i, AgendaModel.OccurrenceObjectRole)
+            if (ev && occ) {
                 collected.push({
-                    event: it.eventObj,
-                    occurrence: it.occurrenceObj
+                    event: ev,
+                    occurrence: occ
                 })
             }
         }
@@ -59,21 +60,7 @@ Item {
         id: rangeModel
         startDate: indexRoot.startDate
         endDate: indexRoot.endDate
-    }
-
-    Repeater {
-        id: collector
-        model: rangeModel
-
-        onItemAdded: indexRoot.scheduleRebuild()
-        onItemRemoved: indexRoot.scheduleRebuild()
+        onUpdated: indexRoot.scheduleRebuild()
         onCountChanged: indexRoot.scheduleRebuild()
-
-        delegate: Item {
-            property var eventObj: model.event
-            property var occurrenceObj: model.occurrence
-            onEventObjChanged: indexRoot.scheduleRebuild()
-            onOccurrenceObjChanged: indexRoot.scheduleRebuild()
-        }
     }
 }

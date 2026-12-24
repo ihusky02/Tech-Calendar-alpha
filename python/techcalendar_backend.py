@@ -48,6 +48,7 @@ USER_DATA_DIR = Path.home() / ".local" / "share" / APP_NAME
 RUNTIME_DIR = USER_DATA_DIR / "runtime"
 SETTINGS_FILE = USER_DATA_DIR / "settings.json"
 UPDATE_META_FILE = USER_DATA_DIR / "update_check.json"
+UPDATE_CHANNEL_FILE = USER_DATA_DIR / "update_channel"
 SYS_APP_DIR = Path("/usr/share") / APP_NAME
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
@@ -214,9 +215,12 @@ def trigger_buteo_sync() -> Dict[str, Any]:
     return {"ok": True, "started": True}
 
 
-def _parse_semver(ver: str) -> Tuple[int, ...]:
+def _parse_semver(ver: str) -> Tuple[int, int, int, int, int]:
     cleaned = re.sub(r"^v", "", (ver or "").strip())
-    core = cleaned.split("-", 1)[0]
+    if "-" in cleaned:
+        core, pre_part = cleaned.split("-", 1)
+    else:
+        core, pre_part = cleaned, ""
     parts: List[int] = []
     for piece in core.split("."):
         try:
@@ -225,27 +229,68 @@ def _parse_semver(ver: str) -> Tuple[int, ...]:
             parts.append(0)
     while len(parts) < 3:
         parts.append(0)
-    return tuple(parts[:3])
+    if pre_part:
+        pre_nums = [int(x) for x in re.findall(r"\d+", pre_part)]
+        return (parts[0], parts[1], parts[2], 0, pre_nums[0] if pre_nums else 0)
+    return (parts[0], parts[1], parts[2], 1, 0)
 
 
 def _is_newer_version(latest: str, current: str) -> bool:
     return _parse_semver(latest) > _parse_semver(current)
 
 
+def get_update_channel() -> Dict[str, str]:
+    ch = "stable"
+    try:
+        if UPDATE_CHANNEL_FILE.is_file():
+            raw = UPDATE_CHANNEL_FILE.read_text(encoding="utf-8", errors="ignore").strip().lower()
+            if raw == "alpha":
+                ch = "alpha"
+    except OSError:
+        pass
+    repo = GITHUB_REPO_ALPHA if ch == "alpha" else GITHUB_REPO_STABLE
+    return {"channel": ch, "repo": repo}
+
+
+def set_update_channel(channel: str) -> Dict[str, str]:
+    ch = "alpha" if str(channel or "").strip().lower() == "alpha" else "stable"
+    _ensure_data_dir()
+    UPDATE_CHANNEL_FILE.write_text(ch + "\n", encoding="utf-8")
+    try:
+        if UPDATE_META_FILE.is_file():
+            UPDATE_META_FILE.unlink()
+    except OSError:
+        pass
+    repo = GITHUB_REPO_ALPHA if ch == "alpha" else GITHUB_REPO_STABLE
+    return {"ok": True, "channel": ch, "repo": repo}
+
+
 def check_update(force: bool = False) -> Dict[str, Any]:
-    """Check GitHub Releases for newer Tech-Calendar builds asynchronously."""
+    """Check GitHub Releases (Stable or Alpha channel) for newer builds asynchronously."""
     def _worker() -> None:
         current = get_current_version()
+        ch_info = get_update_channel()
+        channel = ch_info["channel"]
+        repo = ch_info["repo"]
+        default_html = f"https://github.com/{repo}/releases"
+
         if not force:
             try:
                 if UPDATE_META_FILE.is_file():
                     meta = json.loads(UPDATE_META_FILE.read_text(encoding="utf-8"))
-                    if time.time() - float(meta.get("checkedAt", 0)) < 6 * 3600:
+                    if (
+                        meta.get("channel") == channel
+                        and time.time() - float(meta.get("checkedAt", 0)) < 6 * 3600
+                    ):
                         return
             except Exception:
                 pass
 
-        api_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+        api_url = (
+            f"https://api.github.com/repos/{repo}/releases?per_page=5"
+            if channel == "alpha"
+            else f"https://api.github.com/repos/{repo}/releases/latest"
+        )
         req = urllib.request.Request(
             api_url,
             headers={
@@ -255,19 +300,23 @@ def check_update(force: bool = False) -> Dict[str, Any]:
         )
         try:
             with urllib.request.urlopen(req, timeout=12) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                raw_data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 _emit("updateCheckFinished", {
                     "ok": True,
                     "hasUpdate": False,
+                    "channel": channel,
+                    "repo": repo,
                     "currentVersion": current,
                     "latestVersion": current,
-                    "htmlUrl": f"https://github.com/{GITHUB_REPO}/releases",
+                    "htmlUrl": default_html,
                 })
                 return
             _emit("updateCheckFinished", {
                 "ok": False,
+                "channel": channel,
+                "repo": repo,
                 "currentVersion": current,
                 "error": f"HTTP {exc.code}",
             })
@@ -275,14 +324,37 @@ def check_update(force: bool = False) -> Dict[str, Any]:
         except Exception as exc:
             _emit("updateCheckFinished", {
                 "ok": False,
+                "channel": channel,
+                "repo": repo,
                 "currentVersion": current,
                 "error": str(exc),
             })
             return
 
+        data: Optional[Dict[str, Any]] = None
+        if isinstance(raw_data, list):
+            for rel in raw_data:
+                if isinstance(rel, dict) and not rel.get("draft"):
+                    data = rel
+                    break
+        elif isinstance(raw_data, dict):
+            data = raw_data
+
+        if not data:
+            _emit("updateCheckFinished", {
+                "ok": True,
+                "hasUpdate": False,
+                "channel": channel,
+                "repo": repo,
+                "currentVersion": current,
+                "latestVersion": current,
+                "htmlUrl": default_html,
+            })
+            return
+
         tag = str(data.get("tag_name") or "").strip()
         latest_ver = re.sub(r"^v", "", tag) or current
-        html_url = str(data.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases")
+        html_url = str(data.get("html_url") or default_html)
         notes = str(data.get("body") or "")
         download_url = ""
         sha256_url = ""
@@ -298,7 +370,11 @@ def check_update(force: bool = False) -> Dict[str, Any]:
         _ensure_data_dir()
         try:
             UPDATE_META_FILE.write_text(
-                json.dumps({"checkedAt": time.time(), "latestVersion": latest_ver}),
+                json.dumps({
+                    "checkedAt": time.time(),
+                    "channel": channel,
+                    "latestVersion": latest_ver,
+                }),
                 encoding="utf-8",
             )
         except Exception:
@@ -307,6 +383,8 @@ def check_update(force: bool = False) -> Dict[str, Any]:
         _emit("updateCheckFinished", {
             "ok": True,
             "hasUpdate": _is_newer_version(latest_ver, current),
+            "channel": channel,
+            "repo": repo,
             "currentVersion": current,
             "latestVersion": latest_ver,
             "tag": tag,
