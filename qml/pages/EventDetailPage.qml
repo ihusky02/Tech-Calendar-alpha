@@ -8,6 +8,25 @@ Page {
     property var eventObj: null
     property var occurrenceObj: null
 
+    readonly property string detectedUrl: {
+        var hay = ((eventObj && eventObj.location) ? String(eventObj.location) : "")
+                  + "\n"
+                  + ((eventObj && eventObj.description) ? String(eventObj.description) : "")
+        var m = hay.match(/https?:\/\/[^\s<>"')]+/i)
+        return m ? m[0].replace(/[.,;]+$/, "") : ""
+    }
+
+    readonly property string detectedPhone: {
+        var hay = ((eventObj && eventObj.location) ? String(eventObj.location) : "")
+                  + "\n"
+                  + ((eventObj && eventObj.description) ? String(eventObj.description) : "")
+        var clean = hay.replace(/https?:\/\/\S+/gi, " ")
+        var m = clean.match(/(?:\+[0-9]{1,3}[\s-]?)?(?:[0-9][\s-]?){9,12}/)
+        if (!m) return ""
+        var normalized = m[0].replace(/[^0-9+]/g, "")
+        return normalized.length >= 9 ? normalized : ""
+    }
+
     allowedOrientations: Orientation.All
 
     RemorsePopup { id: remorse }
@@ -125,6 +144,33 @@ Page {
                 font.pixelSize: Theme.fontSizeExtraSmall
                 color: Theme.secondaryHighlightColor
                 text: appWindow.tr("event_read_only")
+            }
+
+            Column {
+                visible: detailPage.detectedUrl.length > 0 || detailPage.detectedPhone.length > 0
+                x: Theme.horizontalPageMargin
+                width: parent.width - Theme.horizontalPageMargin * 2
+                spacing: Theme.paddingMedium
+
+                SectionHeader {
+                    text: appWindow.tr("quick_actions")
+                }
+
+                Button {
+                    visible: detailPage.detectedUrl.length > 0
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    preferredWidth: Theme.buttonWidthLarge
+                    text: appWindow.tr("open_link_techweb")
+                    onClicked: Qt.openUrlExternally(detailPage.detectedUrl)
+                }
+
+                Button {
+                    visible: detailPage.detectedPhone.length > 0
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    preferredWidth: Theme.buttonWidthLarge
+                    text: appWindow.tr("message_fishmessage") + " (" + detailPage.detectedPhone + ")"
+                    onClicked: Qt.openUrlExternally("sms:" + detailPage.detectedPhone)
+                }
             }
         }
 

@@ -11,6 +11,7 @@ Requires:   sailfishsilica-qt5 >= 0.10.9
 Requires:   libsailfishapp-launcher
 Requires:   pyotherside-qml-plugin-python3-qt5 >= 1.5
 Requires:   nemo-qml-plugin-calendar-qt5
+Requires:   nemo-qml-plugin-dbus-qt5
 
 %description
 Tech-Calendar is a native, modern Sailfish OS calendar application built on
@@ -31,11 +32,15 @@ mkdir -p %{buildroot}%{_datadir}/%{name}/qml/components
 mkdir -p %{buildroot}%{_datadir}/%{name}/qml/cover
 mkdir -p %{buildroot}%{_datadir}/%{name}/python
 mkdir -p %{buildroot}%{_datadir}/applications
+mkdir -p %{buildroot}%{_datadir}/dbus-1/services
+mkdir -p %{buildroot}%{_sysconfdir}/sailjail/permissions
 
 cp -a qml/* %{buildroot}%{_datadir}/%{name}/qml/
 cp -a python/* %{buildroot}%{_datadir}/%{name}/python/
 cp -a VERSION %{buildroot}%{_datadir}/%{name}/VERSION
 install -m 0644 %{name}.desktop %{buildroot}%{_datadir}/applications/%{name}.desktop
+install -m 0644 sailjail/TechSuite.permission %{buildroot}%{_sysconfdir}/sailjail/permissions/TechSuite.permission
+install -m 0644 dbus/org.techsuite.Calendar.service %{buildroot}%{_datadir}/dbus-1/services/org.techsuite.Calendar.service
 
 for sz in 86 108 128 172; do
     mkdir -p %{buildroot}%{_datadir}/icons/hicolor/${sz}x${sz}/apps
@@ -46,4 +51,6 @@ done
 %defattr(-,root,root,-)
 %{_datadir}/%{name}
 %{_datadir}/applications/%{name}.desktop
+%{_datadir}/dbus-1/services/org.techsuite.Calendar.service
+%{_sysconfdir}/sailjail/permissions/TechSuite.permission
 %{_datadir}/icons/hicolor/*/apps/%{name}.png

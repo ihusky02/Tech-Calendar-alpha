@@ -9,6 +9,8 @@ Dialog {
     property int initialHour: -1
     property var sourceEvent: null
     property var sourceOccurrence: null
+    property var draftData: null
+    readonly property bool isDraftEditor: !sourceEvent && draftData !== null
 
     property date startDateTime: new Date()
     property date endDateTime: new Date()
@@ -42,6 +44,44 @@ Dialog {
             endDateTime = new Date(sourceOccurrence.endTime)
             if (sourceEvent.calendarUid) selectedCalendarUid = sourceEvent.calendarUid
             if (sourceEvent.reminder !== undefined) reminderSeconds = sourceEvent.reminder
+        } else if (draftData) {
+            titleField.text = draftData.title || ""
+            locationField.text = draftData.location || ""
+            descriptionField.text = draftData.description || ""
+            allDaySwitch.checked = !!draftData.allDay
+            if (draftData.hasStart && draftData.startYear > 0 && draftData.startMonth > 0 && draftData.startDay > 0) {
+                startDateTime = new Date(
+                    draftData.startYear,
+                    draftData.startMonth - 1,
+                    draftData.startDay,
+                    draftData.startHour || 0,
+                    draftData.startMinute || 0,
+                    0, 0
+                )
+                if (draftData.hasEnd && draftData.endYear > 0 && draftData.endMonth > 0 && draftData.endDay > 0) {
+                    endDateTime = new Date(
+                        draftData.endYear,
+                        draftData.endMonth - 1,
+                        draftData.endDay,
+                        draftData.endHour || 0,
+                        draftData.endMinute || 0,
+                        0, 0
+                    )
+                } else {
+                    endDateTime = new Date(startDateTime.getTime() + 60 * 60 * 1000)
+                }
+            } else {
+                var nowDraft = new Date()
+                var baseDraft = appWindow.startOfDay(initialDate)
+                var nextHourDraft = (initialHour >= 0 && initialHour <= 23) ? initialHour : (nowDraft.getHours() + 1)
+                if (nextHourDraft > 23) nextHourDraft = 9
+                baseDraft.setHours(nextHourDraft, 0, 0, 0)
+                startDateTime = baseDraft
+                endDateTime = new Date(baseDraft.getTime() + 60 * 60 * 1000)
+            }
+            if (draftData.reminderSeconds !== undefined && Number(draftData.reminderSeconds) >= -1) {
+                reminderSeconds = Number(draftData.reminderSeconds)
+            }
         } else {
             var now = new Date()
             var base = appWindow.startOfDay(initialDate)
@@ -155,6 +195,67 @@ Dialog {
                 title: sourceEvent ? appWindow.tr("edit_event") : appWindow.tr("new_event")
                 acceptText: sourceEvent ? appWindow.tr("save") : appWindow.tr("create")
                 cancelText: appWindow.tr("cancel")
+            }
+
+            // Human-in-the-loop source banner for incoming TechSuite / .ics drafts
+            Rectangle {
+                visible: editorDialog.isDraftEditor
+                x: Theme.horizontalPageMargin
+                width: parent.width - Theme.horizontalPageMargin * 2
+                height: draftBannerCol.height + Theme.paddingMedium * 2
+                radius: Theme.paddingSmall
+                color: Theme.rgba(Theme.highlightBackgroundColor, Theme.highlightBackgroundOpacity * 0.55)
+                border.width: 1
+                border.color: Theme.rgba(Theme.highlightColor, 0.35)
+
+                Column {
+                    id: draftBannerCol
+                    anchors {
+                        left: parent.left
+                        right: parent.right
+                        verticalCenter: parent.verticalCenter
+                        leftMargin: Theme.paddingMedium
+                        rightMargin: Theme.paddingMedium
+                    }
+                    spacing: Theme.paddingSmall / 2
+
+                    Label {
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: Theme.fontSizeSmall
+                        font.bold: true
+                        color: Theme.highlightColor
+                        text: editorDialog.draftData
+                              ? appWindow.trFmt("draft_from_app", {
+                                    source: appWindow.formatDraftSource(
+                                        editorDialog.draftData.sourceApp,
+                                        editorDialog.draftData.sourceLabel
+                                    )
+                                })
+                              : ""
+                    }
+
+                    Label {
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: Theme.secondaryColor
+                        text: appWindow.tr("draft_review_hint")
+                    }
+
+                    Label {
+                        visible: editorDialog.draftData && (editorDialog.draftData.totalEvents || 1) > 1
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: Theme.secondaryHighlightColor
+                        text: editorDialog.draftData
+                              ? appWindow.trFmt("ics_multi_event_note", {
+                                    count: editorDialog.draftData.totalEvents
+                                })
+                              : ""
+                    }
+                }
             }
 
             TextField {

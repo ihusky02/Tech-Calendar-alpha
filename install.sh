@@ -34,12 +34,24 @@ mkdir -p \
     "/usr/share/${APP_NAME}/qml/components" \
     "/usr/share/${APP_NAME}/qml/cover" \
     "/usr/share/${APP_NAME}/python" \
-    /usr/share/applications
+    /usr/share/applications \
+    /usr/share/dbus-1/services \
+    /etc/sailjail/permissions
 
 cp -a "${APP_DIR}/qml/"* "/usr/share/${APP_NAME}/qml/"
 cp -a "${APP_DIR}/python/"* "/usr/share/${APP_NAME}/python/"
 cp -a "${APP_DIR}/VERSION" "/usr/share/${APP_NAME}/VERSION"
 cp -a "${APP_DIR}/${APP_NAME}.desktop" "/usr/share/applications/${APP_NAME}.desktop"
+
+if [ -f "${APP_DIR}/sailjail/TechSuite.permission" ]; then
+    cp -a "${APP_DIR}/sailjail/TechSuite.permission" /etc/sailjail/permissions/TechSuite.permission
+    chmod 0644 /etc/sailjail/permissions/TechSuite.permission
+fi
+
+if [ -f "${APP_DIR}/dbus/org.techsuite.Calendar.service" ]; then
+    cp -a "${APP_DIR}/dbus/org.techsuite.Calendar.service" /usr/share/dbus-1/services/org.techsuite.Calendar.service
+    chmod 0644 /usr/share/dbus-1/services/org.techsuite.Calendar.service
+fi
 
 for sz in 86 108 128 172; do
     if [ -f "${APP_DIR}/icons/${APP_NAME}-${sz}.png" ]; then
@@ -56,8 +68,8 @@ chmod 0644 "/usr/share/applications/${APP_NAME}.desktop"
 
 # Ensure required lightweight runtime packages exist
 if ! command -v sailfish-qml >/dev/null 2>&1; then
-    pkcon -y install libsailfishapp-launcher pyotherside-qml-plugin-python3-qt5 2>/dev/null \
-        || zypper --non-interactive install libsailfishapp-launcher pyotherside-qml-plugin-python3-qt5 || true
+    pkcon -y install libsailfishapp-launcher pyotherside-qml-plugin-python3-qt5 nemo-qml-plugin-dbus-qt5 2>/dev/null \
+        || zypper --non-interactive install libsailfishapp-launcher pyotherside-qml-plugin-python3-qt5 nemo-qml-plugin-dbus-qt5 || true
 fi
 
 # Refresh desktop & icon caches

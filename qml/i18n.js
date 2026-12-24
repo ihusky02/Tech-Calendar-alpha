@@ -93,7 +93,20 @@ var STRINGS = {
         no_events_day: "No events on this day",
         tap_to_add_event: "Tap + or pull down to add an event",
         week_short: "W{num}",
-        events_count: "{count} event(s)"
+        events_count: "{count} event(s)",
+        draft_from_app: "Draft from {source}",
+        draft_review_hint: "Review details before creating this event.",
+        draft_source_fishmessage: "FishMessage",
+        draft_source_techweb: "Tech-Web",
+        draft_source_techmail: "Tech-Mail",
+        draft_source_ics: "iCalendar (.ics)",
+        draft_source_external: "External app",
+        draft_invalid: "Invalid event draft",
+        ics_import_failed: "Could not read .ics file",
+        ics_multi_event_note: "Loaded first of {count} events from .ics file.",
+        quick_actions: "Quick actions",
+        open_link_techweb: "Open link in Tech-Web",
+        message_fishmessage: "Message in FishMessage"
     },
     pl: {
         app_name: "Tech-Calendar",
@@ -187,7 +200,20 @@ var STRINGS = {
         no_events_day: "Brak wydarzeń w tym dniu",
         tap_to_add_event: "Stuknij + lub pociągnij w dół, aby dodać wydarzenie",
         week_short: "T{num}",
-        events_count: "Wydarzenia: {count}"
+        events_count: "Wydarzenia: {count}",
+        draft_from_app: "Szkic z: {source}",
+        draft_review_hint: "Sprawdź szczegóły przed utworzeniem wydarzenia.",
+        draft_source_fishmessage: "FishMessage",
+        draft_source_techweb: "Tech-Web",
+        draft_source_techmail: "Tech-Mail",
+        draft_source_ics: "iCalendar (.ics)",
+        draft_source_external: "Zewnętrzna aplikacja",
+        draft_invalid: "Nieprawidłowy szkic wydarzenia",
+        ics_import_failed: "Nie udało się odczytać pliku .ics",
+        ics_multi_event_note: "Wczytano pierwsze z {count} wydarzeń z pliku .ics.",
+        quick_actions: "Szybkie akcje",
+        open_link_techweb: "Otwórz link w Tech-Web",
+        message_fishmessage: "Napisz w FishMessage"
     }
 };
 

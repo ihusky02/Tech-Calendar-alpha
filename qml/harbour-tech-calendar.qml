@@ -14,6 +14,9 @@ ApplicationWindow {
 
     property bool backendLoaded: false
     property var _pendingCalls: []
+    property var _pendingDraft: null
+    property bool _cliArgsChecked: false
+    property bool dbusBridgeReady: false
 
     // Calendar navigation & view state
     property date todayDate: startOfDay(new Date())
@@ -107,6 +110,97 @@ ApplicationWindow {
         pageStack.push(pageUrl("pages/EventEditorPage.qml"), params)
     }
 
+    function formatDraftSource(sourceApp, sourceLabel) {
+        var appKey = "draft_source_external"
+        if (sourceApp === "fishmessage") appKey = "draft_source_fishmessage"
+        else if (sourceApp === "tech-web") appKey = "draft_source_techweb"
+        else if (sourceApp === "tech-mail") appKey = "draft_source_techmail"
+        else if (sourceApp === "ics") appKey = "draft_source_ics"
+        var base = tr(appKey)
+        var lbl = sourceLabel ? String(sourceLabel).trim() : ""
+        return lbl.length > 0 ? (base + " • " + lbl) : base
+    }
+
+    function openDraftEvent(draft) {
+        if (!draft) return
+        if (draft.hasStart && draft.startYear > 0 && draft.startMonth > 0 && draft.startDay > 0) {
+            selectedDate = new Date(draft.startYear, draft.startMonth - 1, draft.startDay)
+        }
+        if (typeof appWindow.activate === "function") {
+            appWindow.activate()
+        }
+        if (pageStack.busy) {
+            _pendingDraft = draft
+            return
+        }
+        _pendingDraft = null
+        var params = {
+            initialDate: startOfDay(selectedDate),
+            draftData: draft
+        }
+        if (pageStack.currentPage && pageStack.currentPage.isDraftEditor === true) {
+            pageStack.replace(pageUrl("pages/EventEditorPage.qml"), params)
+        } else {
+            pageStack.push(pageUrl("pages/EventEditorPage.qml"), params)
+        }
+    }
+
+    function handleIncomingDraftJson(payloadJson) {
+        callBackend("validate_draft_event", [String(payloadJson || "")], function(res) {
+            if (res && res.ok && res.draft) {
+                appWindow.openDraftEvent(res.draft)
+            } else {
+                appWindow.toastMessage(appWindow.tr("draft_invalid"))
+            }
+        })
+    }
+
+    function handleIncomingIcsFile(filePath) {
+        callBackend("parse_ics_file", [String(filePath || "")], function(res) {
+            if (res && res.ok && res.draft) {
+                appWindow.openDraftEvent(res.draft)
+            } else {
+                appWindow.toastMessage(appWindow.tr("ics_import_failed"))
+            }
+        })
+    }
+
+    function handleIncomingUri(uri) {
+        callBackend("parse_tech_calendar_uri", [String(uri || "")], function(res) {
+            if (res && res.ok && res.draft) {
+                appWindow.openDraftEvent(res.draft)
+            } else {
+                appWindow.toastMessage(appWindow.tr("draft_invalid"))
+            }
+        })
+    }
+
+    function checkInboxDraft() {
+        callBackend("consume_inbox_draft", [], function(res) {
+            if (res && res.ok && res.hasDraft && res.draft) {
+                appWindow.openDraftEvent(res.draft)
+            }
+        })
+    }
+
+    function checkLaunchArguments() {
+        if (_cliArgsChecked) return
+        _cliArgsChecked = true
+        try {
+            var args = Qt.application.arguments || []
+            for (var i = 1; i < args.length; i++) {
+                var a = String(args[i] || "").trim()
+                if (!a || a === "harbour-tech-calendar" || a.indexOf("-") === 0) continue
+                if (a.indexOf("tech-calendar://") === 0 || a.indexOf("file://") === 0 || /\.ics$/i.test(a)) {
+                    handleIncomingUri(a)
+                    return
+                }
+            }
+        } catch (e) {
+            // Ignore if arguments unavailable
+        }
+    }
+
     // Prefer auto-updated QML in ~/.local/share/harbour-tech-calendar/runtime/qml/ when installed
     property string _userRuntimeQml: "file://" + StandardPaths.genericData + "/harbour-tech-calendar/runtime/qml/"
     property bool useUserRuntime: false
@@ -128,6 +222,43 @@ ApplicationWindow {
                 source = ""
             } else if (status === Loader.Error) {
                 appWindow.useUserRuntime = false
+            }
+        }
+    }
+
+    // Resilient D-Bus bridge (org.techsuite.Calendar); never crashes app if Nemo.DBus is missing
+    Loader {
+        id: dbusBridgeLoader
+        visible: false
+        width: 0
+        height: 0
+        source: appWindow.pageUrl("components/TechSuiteDBusBridge.qml")
+        onStatusChanged: {
+            if (status === Loader.Ready) {
+                appWindow.dbusBridgeReady = true
+            } else if (status === Loader.Error) {
+                appWindow.dbusBridgeReady = false
+                console.warn("Tech-Calendar: D-Bus bridge unavailable, using inbox fallback only")
+            }
+        }
+    }
+
+    Connections {
+        target: pageStack
+        onBusyChanged: {
+            if (!pageStack.busy && appWindow._pendingDraft) {
+                var d = appWindow._pendingDraft
+                appWindow._pendingDraft = null
+                appWindow.openDraftEvent(d)
+            }
+        }
+    }
+
+    Connections {
+        target: Qt.application
+        onStateChanged: {
+            if (Qt.application.state === Qt.ApplicationActive && appWindow.backendLoaded) {
+                appWindow.checkInboxDraft()
             }
         }
     }
@@ -229,6 +360,8 @@ ApplicationWindow {
                 })
                 appWindow.loadSettings()
                 appWindow.refreshUpdateChannel()
+                appWindow.checkLaunchArguments()
+                appWindow.checkInboxDraft()
                 var q = appWindow._pendingCalls.slice()
                 appWindow._pendingCalls = []
                 for (var i = 0; i < q.length; i++) q[i]()

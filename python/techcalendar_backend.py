@@ -19,12 +19,15 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -50,6 +53,31 @@ SETTINGS_FILE = USER_DATA_DIR / "settings.json"
 UPDATE_META_FILE = USER_DATA_DIR / "update_check.json"
 UPDATE_CHANNEL_FILE = USER_DATA_DIR / "update_channel"
 SYS_APP_DIR = Path("/usr/share") / APP_NAME
+
+# TechSuite Universal Intent (v1) & iCalendar (.ics) constants
+INTENT_VERSION = 1
+INTENT_ACTION_DRAFT_EVENT = "calendar.draft_event"
+ALLOWED_SOURCE_APPS = ("fishmessage", "tech-web", "tech-mail", "ics", "external")
+MAX_DRAFT_PAYLOAD_BYTES = 32768
+MAX_ICS_BYTES = 524288
+INBOX_DIR = Path.home() / "Documents" / ".techsuite"
+INBOX_DRAFT_FILE = INBOX_DIR / "calendar_draft.json"
+INBOX_TTL_SECONDS = 300
+
+_SUPPORTED_REMINDER_SECONDS = (-1, 0, 300, 900, 1800, 3600, 86400)
+_CTRL_SINGLE_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_CTRL_MULTI_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
+_PHONE_CLEAN_RE = re.compile(r"[^0-9+\-\s()]+")
+_ISO_DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_ISO_DT_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$"
+)
+_ICS_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})$")
+_ICS_DT_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})?(Z)?$")
+_ICS_DURATION_RE = re.compile(
+    r"^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$",
+    re.IGNORECASE,
+)
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "defaultView": "agenda",        # agenda | month | three_day | week | day
@@ -471,3 +499,629 @@ def install_update(download_url: str, sha256_url: str, target_version: str) -> D
 
     threading.Thread(target=_worker, daemon=True).start()
     return {"ok": True}
+
+
+# ============================================================================
+# TechSuite Universal Intent (calendar.draft_event v1) & iCalendar (.ics)
+# ============================================================================
+
+def _sanitize_single_line(val: Any, max_len: int = 200) -> str:
+    if val is None:
+        return ""
+    s = _CTRL_SINGLE_RE.sub(" ", str(val))
+    s = re.sub(r"\s+", " ", s).strip()
+    return s[:max_len]
+
+
+def _sanitize_multiline(val: Any, max_len: int = 4000) -> str:
+    if val is None:
+        return ""
+    s = str(val).replace("\r\n", "\n").replace("\r", "\n")
+    s = _CTRL_MULTI_RE.sub("", s).strip()
+    return s[:max_len]
+
+
+def _sanitize_url(val: Any, max_len: int = 1000) -> str:
+    s = _sanitize_single_line(val, max_len)
+    if not s:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(s)
+        if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
+            return s
+    except Exception:
+        pass
+    return ""
+
+
+def _sanitize_phone(val: Any) -> str:
+    if val is None:
+        return ""
+    cleaned = _PHONE_CLEAN_RE.sub("", str(val)).strip()[:32]
+    digits = re.sub(r"\D", "", cleaned)
+    return cleaned if len(digits) >= 3 else ""
+
+
+def _normalize_source_app(val: Any) -> str:
+    s = _sanitize_single_line(val, 40).lower()
+    if s in ALLOWED_SOURCE_APPS:
+        return s
+    if "fish" in s or "sms" in s or "message" in s:
+        return "fishmessage"
+    if "web" in s or "browser" in s:
+        return "tech-web"
+    if "mail" in s:
+        return "tech-mail"
+    if "ics" in s or "ical" in s:
+        return "ics"
+    return "external"
+
+
+def _parse_iso_datetime(val: Any) -> Tuple[Optional[datetime], bool]:
+    """Parse ISO-8601 date or datetime into local naive datetime + is_date_only flag."""
+    s = _sanitize_single_line(val, 64)
+    if not s:
+        return (None, False)
+
+    m_date = _ISO_DATE_RE.fullmatch(s)
+    if m_date:
+        try:
+            dt = datetime(int(m_date.group(1)), int(m_date.group(2)), int(m_date.group(3)))
+            return (dt, True)
+        except ValueError:
+            return (None, False)
+
+    m_dt = _ISO_DT_RE.fullmatch(s)
+    if not m_dt:
+        return (None, False)
+
+    try:
+        year = int(m_dt.group(1))
+        month = int(m_dt.group(2))
+        day = int(m_dt.group(3))
+        hour = int(m_dt.group(4))
+        minute = int(m_dt.group(5))
+        second = int(m_dt.group(6) or 0)
+        tz_str = m_dt.group(7)
+        if tz_str:
+            if tz_str == "Z":
+                tz = timezone.utc
+            else:
+                sign = 1 if tz_str[0] == "+" else -1
+                digits = tz_str[1:].replace(":", "")
+                tz_h = int(digits[:2])
+                tz_m = int(digits[2:4])
+                tz = timezone(timedelta(minutes=sign * (tz_h * 60 + tz_m)))
+            aware = datetime(year, month, day, hour, minute, second, tzinfo=tz)
+            local_naive = aware.astimezone().replace(tzinfo=None)
+            return (local_naive, False)
+        return (datetime(year, month, day, hour, minute, second), False)
+    except (ValueError, OverflowError):
+        return (None, False)
+
+
+def _map_reminder_seconds(raw_minutes: Any) -> int:
+    """Map reminder minutes to nearest supported editor value, or -2 for app default."""
+    if raw_minutes is None or raw_minutes == "":
+        return -2
+    try:
+        mins = int(raw_minutes)
+    except (TypeError, ValueError):
+        return -2
+    if mins < 0:
+        return -1
+    target_sec = mins * 60
+    return min(_SUPPORTED_REMINDER_SECONDS[1:], key=lambda s: abs(s - target_sec))
+
+
+def _coerce_bool(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val != 0
+    return str(val or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def validate_draft_event(raw_payload: Any) -> Dict[str, Any]:
+    """Validate and sanitize a calendar.draft_event (v1) payload from JSON or dict.
+
+    Returns integer date/time components so QML constructs local Date objects
+    without JS Date.parse() UTC timezone drift.
+    """
+    if isinstance(raw_payload, (bytes, bytearray)):
+        if len(raw_payload) > MAX_DRAFT_PAYLOAD_BYTES:
+            return {"ok": False, "error": "payload_too_large"}
+        try:
+            raw_payload = raw_payload.decode("utf-8")
+        except UnicodeDecodeError:
+            return {"ok": False, "error": "invalid_utf8"}
+
+    if isinstance(raw_payload, str):
+        if len(raw_payload.encode("utf-8")) > MAX_DRAFT_PAYLOAD_BYTES:
+            return {"ok": False, "error": "payload_too_large"}
+        try:
+            data = json.loads(raw_payload)
+        except Exception:
+            return {"ok": False, "error": "invalid_json"}
+    elif isinstance(raw_payload, dict):
+        data = raw_payload
+    else:
+        return {"ok": False, "error": "unsupported_payload_type"}
+
+    if not isinstance(data, dict):
+        return {"ok": False, "error": "payload_must_be_object"}
+
+    version = data.get("v", INTENT_VERSION)
+    try:
+        if int(version) != INTENT_VERSION:
+            return {"ok": False, "error": f"unsupported_version:{version}"}
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "invalid_version"}
+
+    action = str(data.get("action") or INTENT_ACTION_DRAFT_EVENT).strip()
+    if action != INTENT_ACTION_DRAFT_EVENT:
+        return {"ok": False, "error": f"unsupported_action:{action}"}
+
+    title = _sanitize_single_line(data.get("title"), 200)
+    location = _sanitize_single_line(data.get("location"), 300)
+    description = _sanitize_multiline(data.get("description"), 4000)
+    source_app = _normalize_source_app(data.get("sourceApp") or data.get("source_app"))
+    source_label = _sanitize_single_line(data.get("sourceLabel") or data.get("source_label"), 80)
+
+    source_ref = data.get("sourceRef") if isinstance(data.get("sourceRef"), dict) else {}
+    source_url = _sanitize_url(
+        source_ref.get("url") or data.get("sourceUrl") or data.get("url")
+    )
+    source_phone = _sanitize_phone(
+        source_ref.get("phone") or data.get("sourcePhone") or data.get("phone")
+    )
+
+    # Append validated source URL to notes if not already present so it is preserved on save
+    if source_url and source_url not in description:
+        if description:
+            description = (description + "\n\n" + source_url)[:4000]
+        else:
+            description = source_url
+
+    start_raw = data.get("startIso") if "startIso" in data else data.get("start_iso")
+    end_raw = data.get("endIso") if "endIso" in data else data.get("end_iso")
+    start_dt, start_is_date = _parse_iso_datetime(start_raw)
+    end_dt, end_is_date = _parse_iso_datetime(end_raw)
+
+    all_day_raw = data.get("allDay") if "allDay" in data else data.get("all_day")
+    all_day = _coerce_bool(all_day_raw) if all_day_raw is not None else start_is_date
+
+    if start_dt is not None:
+        if all_day:
+            start_dt = start_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+            if end_dt is None or end_dt.date() < start_dt.date():
+                end_dt = start_dt.replace(hour=23, minute=59, second=0, microsecond=0)
+            else:
+                end_dt = end_dt.replace(hour=23, minute=59, second=0, microsecond=0)
+        else:
+            if end_dt is None or end_dt <= start_dt:
+                end_dt = start_dt + timedelta(hours=1)
+    else:
+        end_dt = None
+
+    reminder_raw = (
+        data.get("reminderMinutes")
+        if "reminderMinutes" in data
+        else data.get("reminder_minutes")
+    )
+    reminder_seconds = _map_reminder_seconds(reminder_raw)
+
+    total_events = 1
+    try:
+        total_events = max(1, int(data.get("totalEvents") or 1))
+    except (TypeError, ValueError):
+        total_events = 1
+
+    # Require at least one meaningful piece of event data
+    if not (title or location or description or start_dt is not None):
+        return {"ok": False, "error": "empty_draft"}
+
+    draft: Dict[str, Any] = {
+        "v": INTENT_VERSION,
+        "action": INTENT_ACTION_DRAFT_EVENT,
+        "sourceApp": source_app,
+        "sourceLabel": source_label,
+        "sourceUrl": source_url,
+        "sourcePhone": source_phone,
+        "title": title,
+        "location": location,
+        "description": description,
+        "allDay": all_day,
+        "hasStart": start_dt is not None,
+        "startYear": start_dt.year if start_dt else 0,
+        "startMonth": start_dt.month if start_dt else 0,
+        "startDay": start_dt.day if start_dt else 0,
+        "startHour": start_dt.hour if start_dt else 0,
+        "startMinute": start_dt.minute if start_dt else 0,
+        "hasEnd": end_dt is not None,
+        "endYear": end_dt.year if end_dt else 0,
+        "endMonth": end_dt.month if end_dt else 0,
+        "endDay": end_dt.day if end_dt else 0,
+        "endHour": end_dt.hour if end_dt else 0,
+        "endMinute": end_dt.minute if end_dt else 0,
+        "reminderSeconds": reminder_seconds,
+        "totalEvents": total_events,
+    }
+    return {"ok": True, "draft": draft}
+
+
+def _ics_unescape(val: str) -> str:
+    """Unescape RFC 5545 TEXT escapes safely."""
+    out: List[str] = []
+    i = 0
+    n = len(val)
+    while i < n:
+        ch = val[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = val[i + 1]
+            if nxt in ("n", "N"):
+                out.append("\n")
+            elif nxt in (",", ";", "\\"):
+                out.append(nxt)
+            else:
+                out.append(nxt)
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _parse_ics_timestamp(raw_val: str, params: Dict[str, str]) -> Tuple[Optional[datetime], bool]:
+    val = raw_val.strip()
+    if not val:
+        return (None, False)
+
+    value_type = params.get("VALUE", "").upper()
+    m_date = _ICS_DATE_RE.fullmatch(val)
+    if value_type == "DATE" or m_date:
+        if not m_date:
+            return (None, False)
+        try:
+            return (datetime(int(m_date.group(1)), int(m_date.group(2)), int(m_date.group(3))), True)
+        except ValueError:
+            return (None, False)
+
+    m_dt = _ICS_DT_RE.fullmatch(val)
+    if not m_dt:
+        return (None, False)
+    try:
+        year = int(m_dt.group(1))
+        month = int(m_dt.group(2))
+        day = int(m_dt.group(3))
+        hour = int(m_dt.group(4))
+        minute = int(m_dt.group(5))
+        second = int(m_dt.group(6) or 0)
+        is_utc = bool(m_dt.group(7))
+        if is_utc:
+            aware = datetime(year, month, day, hour, minute, second, tzinfo=timezone.utc)
+            return (aware.astimezone().replace(tzinfo=None), False)
+        return (datetime(year, month, day, hour, minute, second), False)
+    except (ValueError, OverflowError):
+        return (None, False)
+
+
+def _parse_ics_duration(raw_val: str) -> Optional[timedelta]:
+    m = _ICS_DURATION_RE.fullmatch(raw_val.strip())
+    if not m:
+        return None
+    sign = -1 if m.group(1) == "-" else 1
+    weeks = int(m.group(2) or 0)
+    days = int(m.group(3) or 0)
+    hours = int(m.group(4) or 0)
+    minutes = int(m.group(5) or 0)
+    seconds = int(m.group(6) or 0)
+    delta = timedelta(weeks=weeks, days=days, hours=hours, minutes=minutes, seconds=seconds)
+    return delta if sign > 0 else -delta
+
+
+def _split_ics_line(line: str) -> Tuple[str, Dict[str, str], str]:
+    """Split an unfolded iCalendar line into (PROP_NAME, params_dict, value)."""
+    colon_idx = -1
+    in_quotes = False
+    for idx, ch in enumerate(line):
+        if ch == '"':
+            in_quotes = not in_quotes
+        elif ch == ":" and not in_quotes:
+            colon_idx = idx
+            break
+    if colon_idx <= 0:
+        return ("", {}, "")
+    head = line[:colon_idx]
+    val = line[colon_idx + 1:]
+
+    parts: List[str] = []
+    buf: List[str] = []
+    in_quotes = False
+    for ch in head:
+        if ch == '"':
+            in_quotes = not in_quotes
+            buf.append(ch)
+        elif ch == ";" and not in_quotes:
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+
+    prop_name = parts[0].strip().upper()
+    params: Dict[str, str] = {}
+    for p in parts[1:]:
+        if "=" in p:
+            k, v = p.split("=", 1)
+            params[k.strip().upper()] = v.strip().strip('"')
+    return (prop_name, params, val)
+
+
+def parse_ics_content(
+    raw_text: str, source_app: str = "ics", source_label: str = ""
+) -> Dict[str, Any]:
+    """Parse an iCalendar (.ics) string (RFC 5545) into a validated draft_event."""
+    if not isinstance(raw_text, str) or not raw_text.strip():
+        return {"ok": False, "error": "empty_ics"}
+    if len(raw_text.encode("utf-8", errors="ignore")) > MAX_ICS_BYTES:
+        return {"ok": False, "error": "ics_too_large"}
+
+    # Unfold folded lines per RFC 5545 section 3.1
+    normalized = raw_text.replace("\r\n", "\n").replace("\r", "\n")
+    unfolded_lines: List[str] = []
+    for raw_line in normalized.split("\n"):
+        if raw_line.startswith((" ", "\t")) and unfolded_lines:
+            unfolded_lines[-1] += raw_line[1:]
+        else:
+            unfolded_lines.append(raw_line)
+
+    events: List[Dict[str, Any]] = []
+    in_event = False
+    in_alarm = False
+    cur: Dict[str, Any] = {}
+
+    for line in unfolded_lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        upper = stripped.upper()
+        if upper == "BEGIN:VEVENT":
+            in_event = True
+            in_alarm = False
+            cur = {"alarms": []}
+            continue
+        if upper == "END:VEVENT":
+            if in_event:
+                events.append(cur)
+            in_event = False
+            in_alarm = False
+            cur = {}
+            continue
+        if not in_event:
+            continue
+        if upper == "BEGIN:VALARM":
+            in_alarm = True
+            continue
+        if upper == "END:VALARM":
+            in_alarm = False
+            continue
+
+        prop, params, val = _split_ics_line(line)
+        if not prop:
+            continue
+        if in_alarm:
+            if prop == "TRIGGER":
+                cur["alarms"].append(val)
+            continue
+
+        if prop in ("SUMMARY", "LOCATION", "DESCRIPTION", "URL", "DURATION"):
+            cur[prop] = val
+        elif prop in ("DTSTART", "DTEND"):
+            cur[prop] = (val, params)
+
+    if not events:
+        return {"ok": False, "error": "no_vevent_found"}
+
+    ev = events[0]
+    start_dt: Optional[datetime] = None
+    end_dt: Optional[datetime] = None
+    all_day = False
+
+    if "DTSTART" in ev:
+        start_dt, all_day = _parse_ics_timestamp(ev["DTSTART"][0], ev["DTSTART"][1])
+    if "DTEND" in ev:
+        end_dt, end_is_date = _parse_ics_timestamp(ev["DTEND"][0], ev["DTEND"][1])
+        # RFC 5545: DTEND for DATE all-day events is exclusive (next day)
+        if all_day and end_is_date and start_dt and end_dt and end_dt.date() > start_dt.date():
+            end_dt = end_dt - timedelta(days=1)
+    elif start_dt is not None and "DURATION" in ev:
+        dur = _parse_ics_duration(ev["DURATION"])
+        if dur and dur.total_seconds() > 0:
+            end_dt = start_dt + dur
+            if all_day and end_dt.date() > start_dt.date():
+                end_dt = end_dt - timedelta(days=1)
+
+    reminder_minutes: Optional[int] = None
+    for trig in ev.get("alarms") or []:
+        dur = _parse_ics_duration(trig)
+        if dur is not None:
+            secs = -int(dur.total_seconds())
+            if secs >= 0:
+                reminder_minutes = secs // 60
+                break
+
+    payload: Dict[str, Any] = {
+        "v": INTENT_VERSION,
+        "action": INTENT_ACTION_DRAFT_EVENT,
+        "sourceApp": source_app or "ics",
+        "sourceLabel": source_label,
+        "title": _ics_unescape(ev.get("SUMMARY", "")),
+        "location": _ics_unescape(ev.get("LOCATION", "")),
+        "description": _ics_unescape(ev.get("DESCRIPTION", "")),
+        "allDay": all_day,
+        "totalEvents": len(events),
+    }
+    if ev.get("URL"):
+        payload["sourceRef"] = {"url": ev["URL"].strip()}
+    if start_dt is not None:
+        payload["startIso"] = (
+            start_dt.strftime("%Y-%m-%d") if all_day else start_dt.strftime("%Y-%m-%dT%H:%M:%S")
+        )
+    if end_dt is not None:
+        payload["endIso"] = (
+            end_dt.strftime("%Y-%m-%d") if all_day else end_dt.strftime("%Y-%m-%dT%H:%M:%S")
+        )
+    if reminder_minutes is not None:
+        payload["reminderMinutes"] = reminder_minutes
+
+    return validate_draft_event(payload)
+
+
+def parse_ics_file(file_path: str, source_app: str = "ics") -> Dict[str, Any]:
+    """Safely read and parse a local .ics file into a validated draft_event."""
+    raw_path = str(file_path or "").strip()
+    if not raw_path:
+        return {"ok": False, "error": "empty_path"}
+    if raw_path.startswith("file://"):
+        raw_path = urllib.parse.unquote(urllib.parse.urlparse(raw_path).path)
+
+    try:
+        p = Path(raw_path)
+        st = os.lstat(str(p))
+    except OSError:
+        return {"ok": False, "error": "file_not_found"}
+
+    if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+        return {"ok": False, "error": "unsafe_file_type"}
+    if st.st_size <= 0 or st.st_size > MAX_ICS_BYTES:
+        return {"ok": False, "error": "ics_size_invalid"}
+
+    try:
+        content = p.read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return {"ok": False, "error": "file_read_error"}
+
+    return parse_ics_content(content, source_app=source_app, source_label=p.name)
+
+
+def parse_tech_calendar_uri(uri: str) -> Dict[str, Any]:
+    """Parse tech-calendar://event/new?... or file:///.../event.ics into a draft_event."""
+    raw = str(uri or "").strip()
+    if not raw:
+        return {"ok": False, "error": "empty_uri"}
+
+    if raw.startswith("file://") or raw.lower().endswith(".ics"):
+        return parse_ics_file(raw)
+
+    try:
+        parsed = urllib.parse.urlparse(raw)
+    except Exception:
+        return {"ok": False, "error": "invalid_uri"}
+
+    if parsed.scheme.lower() != "tech-calendar":
+        return {"ok": False, "error": "unsupported_scheme"}
+
+    route = f"{parsed.netloc}{parsed.path}".strip("/").lower()
+    if route not in ("event/new", "draft", "new"):
+        return {"ok": False, "error": f"unsupported_route:{route}"}
+
+    qs = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+
+    def _q(key: str) -> Optional[str]:
+        vals = qs.get(key)
+        return vals[0] if vals else None
+
+    payload: Dict[str, Any] = {
+        "v": INTENT_VERSION,
+        "action": INTENT_ACTION_DRAFT_EVENT,
+        "sourceApp": _q("source") or _q("sourceApp") or "external",
+        "sourceLabel": _q("sourceLabel") or _q("sender") or "",
+        "title": _q("title") or "",
+        "location": _q("location") or "",
+        "description": _q("description") or _q("notes") or "",
+        "startIso": _q("start") or _q("startIso") or "",
+        "endIso": _q("end") or _q("endIso") or "",
+        "sourceRef": {
+            "url": _q("url") or "",
+            "phone": _q("phone") or "",
+        },
+    }
+    if _q("allDay") is not None:
+        payload["allDay"] = _q("allDay")
+    if _q("reminder") is not None:
+        payload["reminderMinutes"] = _q("reminder")
+
+    return validate_draft_event(payload)
+
+
+def _unlink_inbox_safely() -> None:
+    try:
+        if os.path.lexists(str(INBOX_DRAFT_FILE)):
+            os.unlink(str(INBOX_DRAFT_FILE))
+    except OSError:
+        pass
+
+
+def consume_inbox_draft() -> Dict[str, Any]:
+    """Consume a single-use hardened fallback draft from ~/Documents/.techsuite/calendar_draft.json.
+
+    Used when D-Bus TechSuite.permission is not yet installed (e.g. non-root runtime update).
+    Rejects symlinks, foreign UIDs, oversized files, and expired TTLs.
+    """
+    try:
+        st = os.lstat(str(INBOX_DRAFT_FILE))
+    except OSError:
+        return {"ok": True, "hasDraft": False}
+
+    if not stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode):
+        return {"ok": True, "hasDraft": False}
+    if st.st_uid != os.getuid():
+        return {"ok": True, "hasDraft": False}
+    if st.st_size <= 0 or st.st_size > MAX_DRAFT_PAYLOAD_BYTES:
+        _unlink_inbox_safely()
+        return {"ok": True, "hasDraft": False}
+
+    try:
+        with open(str(INBOX_DRAFT_FILE), "rb") as f:
+            raw = f.read(MAX_DRAFT_PAYLOAD_BYTES + 1)
+    except OSError:
+        return {"ok": True, "hasDraft": False}
+    finally:
+        _unlink_inbox_safely()
+
+    if len(raw) > MAX_DRAFT_PAYLOAD_BYTES:
+        return {"ok": True, "hasDraft": False}
+
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return {"ok": False, "hasDraft": False, "error": "invalid_json"}
+
+    if not isinstance(data, dict):
+        return {"ok": False, "hasDraft": False, "error": "invalid_payload"}
+
+    # Enforce freshness TTL for file-based handoff
+    try:
+        ts = int(data.get("ts") or 0)
+        ttl = min(INBOX_TTL_SECONDS, max(10, int(data.get("ttl") or INBOX_TTL_SECONDS)))
+    except (TypeError, ValueError):
+        return {"ok": True, "hasDraft": False}
+
+    now = int(time.time())
+    age = now - ts
+    if ts <= 0 or age < -10 or age > ttl:
+        return {"ok": True, "hasDraft": False}
+
+    # Support either direct draft_event fields or nested "icsPath"
+    if isinstance(data.get("icsPath"), str) and data["icsPath"].strip():
+        res = parse_ics_file(
+            data["icsPath"],
+            source_app=_normalize_source_app(data.get("sourceApp") or "ics"),
+        )
+    else:
+        res = validate_draft_event(data)
+
+    if res.get("ok"):
+        return {"ok": True, "hasDraft": True, "draft": res["draft"]}
+    return {"ok": False, "hasDraft": False, "error": res.get("error", "invalid_draft")}
