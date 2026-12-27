@@ -27,6 +27,44 @@ Page {
         return normalized.length >= 9 ? normalized : ""
     }
 
+    function formatRecurrenceSummary(ev) {
+        if (!ev || ev.recur === undefined || ev.recur === CalendarEvent.RecurOnce) return ""
+        var base = ""
+        switch (ev.recur) {
+        case CalendarEvent.RecurDaily: base = appWindow.tr("repeat_daily"); break
+        case CalendarEvent.RecurWeekly: base = appWindow.tr("repeat_weekly"); break
+        case CalendarEvent.RecurBiweekly: base = appWindow.tr("repeat_biweekly"); break
+        case CalendarEvent.RecurWeeklyByDays: {
+            var days = []
+            var mask = ev.recurWeeklyDays || 0
+            if (mask & CalendarEvent.Monday) days.push(appWindow.tr("weekday_mon_short"))
+            if (mask & CalendarEvent.Tuesday) days.push(appWindow.tr("weekday_tue_short"))
+            if (mask & CalendarEvent.Wednesday) days.push(appWindow.tr("weekday_wed_short"))
+            if (mask & CalendarEvent.Thursday) days.push(appWindow.tr("weekday_thu_short"))
+            if (mask & CalendarEvent.Friday) days.push(appWindow.tr("weekday_fri_short"))
+            if (mask & CalendarEvent.Saturday) days.push(appWindow.tr("weekday_sat_short"))
+            if (mask & CalendarEvent.Sunday) days.push(appWindow.tr("weekday_sun_short"))
+            base = days.length > 0
+                   ? (appWindow.tr("repeat_weekly_days") + " (" + days.join(", ") + ")")
+                   : appWindow.tr("repeat_weekly_days")
+            break
+        }
+        case CalendarEvent.RecurMonthly:
+        case CalendarEvent.RecurMonthlyByDayOfWeek:
+        case CalendarEvent.RecurMonthlyByLastDayOfWeek:
+            base = appWindow.tr("repeat_monthly"); break
+        case CalendarEvent.RecurYearly: base = appWindow.tr("repeat_yearly"); break
+        default: base = appWindow.tr("repeat_custom"); break
+        }
+        if (ev.hasRecurEndDate && ev.recurEndDate && !isNaN(new Date(ev.recurEndDate).getTime())) {
+            return appWindow.trFmt("repeat_summary_until", {
+                rule: base,
+                date: Qt.formatDate(ev.recurEndDate, "d MMM yyyy")
+            })
+        }
+        return appWindow.trFmt("repeat_summary_forever", { rule: base })
+    }
+
     allowedOrientations: Orientation.All
 
     RemorsePopup { id: remorse }
@@ -39,7 +77,22 @@ Page {
             visible: eventObj && !eventObj.readOnly
 
             MenuItem {
-                text: appWindow.tr("delete_event")
+                visible: eventObj && eventObj.recur !== CalendarEvent.RecurOnce
+                text: appWindow.tr("delete_series")
+                onClicked: {
+                    var instId = eventObj.instanceId
+                    remorse.execute(appWindow.tr("deleting_event"), function() {
+                        Calendar.removeAll(instId)
+                        appWindow.toastMessage(appWindow.tr("event_deleted"))
+                        pageStack.pop()
+                    })
+                }
+            }
+
+            MenuItem {
+                text: (eventObj && eventObj.recur !== CalendarEvent.RecurOnce)
+                      ? appWindow.tr("delete_occurrence")
+                      : appWindow.tr("delete_event")
                 onClicked: {
                     var instId = eventObj.instanceId
                     var startT = occurrenceObj ? occurrenceObj.startTime : new Date()
@@ -117,6 +170,12 @@ Page {
                 value: occurrenceObj
                        ? (appWindow.formatShortDate(occurrenceObj.endTime) + ", " + appWindow.formatTime(occurrenceObj.endTime))
                        : "—"
+            }
+
+            DetailItem {
+                visible: detailPage.formatRecurrenceSummary(eventObj).length > 0
+                label: appWindow.tr("event_repeat_label")
+                value: detailPage.formatRecurrenceSummary(eventObj)
             }
 
             DetailItem {

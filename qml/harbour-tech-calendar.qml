@@ -11,7 +11,7 @@ ApplicationWindow {
 
     // Immutable Tech Suite package identifier — DO NOT CHANGE across releases
     readonly property string techAppId: "tech.calendar.com.pl"
-    property string appVersion: "0.1.0"
+    property string appVersion: "0.1.3-alpha.1"
     property string uiLang: I18n.detectLang(Qt.locale().name)
 
     property bool backendLoaded: false

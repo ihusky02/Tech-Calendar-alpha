@@ -36,6 +36,11 @@ try:
 except ImportError:
     pyotherside = None
 
+try:
+    import dbus  # type: ignore
+except ImportError:
+    dbus = None
+
 # Immutable Tech Suite package identifier — DO NOT CHANGE across releases
 TECH_APP_ID = "tech.calendar.com.pl"
 APP_NAME = "harbour-tech-calendar"
@@ -168,8 +173,128 @@ def save_settings(updates: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True, "settings": current}
 
 
+_BUTEO_CALENDAR_TOKENS = (
+    "caldav",
+    "calendar",
+    "google.calendars",
+    "sync_calendars",
+    "webcal",
+)
+
+
+def _is_enabled_calendar_profile_xml(prof_name: str, xml_str: str) -> bool:
+    """Return True if a Buteo profile XML represents an enabled calendar sync profile."""
+    if not prof_name or not xml_str:
+        return False
+    lowered = (prof_name + " " + xml_str).lower()
+    if not any(tok in lowered for tok in _BUTEO_CALENDAR_TOKENS):
+        return False
+    # Check profile-level enabled key (handles attribute order: name/value or value/name)
+    m_enabled_false = re.search(
+        r'<key\b[^>]*(?:name="enabled"[^>]*value="false"|value="false"[^>]*name="enabled")',
+        xml_str,
+        re.IGNORECASE,
+    )
+    if m_enabled_false:
+        return False
+    m_enabled_true = re.search(
+        r'<key\b[^>]*(?:name="enabled"[^>]*value="true"|value="true"[^>]*name="enabled")',
+        xml_str,
+        re.IGNORECASE,
+    )
+    if m_enabled_true:
+        return True
+    # Fallback: reject generic unconfigured templates with no accountid and enabled!="true"
+    if 'name="use_accounts"' in lowered and 'name="accountid"' not in lowered:
+        return False
+    return 'enabled="false"' not in lowered
+
+
+def _list_buteo_calendar_profiles_from_fs() -> List[str]:
+    """Fallback: inspect user Buteo sync XML files in privileged/msyncd/sync."""
+    profiles: List[str] = []
+    seen = set()
+    candidates = [
+        Path.home() / ".local" / "share" / "system" / "privileged" / "msyncd" / "sync",
+        Path.home() / ".cache" / "msyncd" / "sync",
+    ]
+    for d in candidates:
+        if not d.is_dir():
+            continue
+        try:
+            for xml_path in sorted(d.glob("*.xml")):
+                try:
+                    xml_str = xml_path.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                name_m = re.search(r'<profile[^>]*\bname="([^"]+)"', xml_str)
+                prof_name = name_m.group(1) if name_m else xml_path.stem
+                if prof_name not in seen and _is_enabled_calendar_profile_xml(prof_name, xml_str):
+                    seen.add(prof_name)
+                    profiles.append(prof_name)
+        except OSError:
+            continue
+    return profiles
+
+
+def _list_buteo_calendar_profiles_dbus(iface: Any) -> List[str]:
+    """Query msyncd over native python-dbus for ALL enabled calendar sync profiles (including hidden Google/CalDAV)."""
+    profiles: List[str] = []
+    seen = set()
+    try:
+        names = list(iface.syncProfilesByType("sync"))
+    except Exception:
+        names = []
+
+    for raw_name in names:
+        prof_name = str(raw_name).strip()
+        if not prof_name or prof_name in seen:
+            continue
+        low_name = prof_name.lower()
+        if not any(tok in low_name for tok in _BUTEO_CALENDAR_TOKENS):
+            continue
+        try:
+            xml_str = str(iface.syncProfile(prof_name))
+        except Exception:
+            continue
+        if _is_enabled_calendar_profile_xml(prof_name, xml_str):
+            seen.add(prof_name)
+            profiles.append(prof_name)
+
+    if not profiles:
+        try:
+            for raw_xml in iface.allVisibleSyncProfiles():
+                xml_str = str(raw_xml)
+                name_m = re.search(r'<profile[^>]*\bname="([^"]+)"', xml_str)
+                if not name_m:
+                    continue
+                prof_name = name_m.group(1)
+                if prof_name not in seen and _is_enabled_calendar_profile_xml(prof_name, xml_str):
+                    seen.add(prof_name)
+                    profiles.append(prof_name)
+        except Exception:
+            pass
+
+    if not profiles:
+        profiles = _list_buteo_calendar_profiles_from_fs()
+    return profiles
+
+
 def _list_buteo_calendar_profiles() -> List[str]:
-    """Query msyncd over D-Bus for calendar-capable sync profiles (Google/CalDAV)."""
+    """Query msyncd for enabled calendar sync profiles via python-dbus (Sailjail-safe) with filesystem/dbus-send fallback."""
+    if dbus is not None:
+        try:
+            bus = dbus.SessionBus()
+            obj = bus.get_object("com.meego.msyncd", "/synchronizer")
+            iface = dbus.Interface(obj, "com.meego.msyncd")
+            return _list_buteo_calendar_profiles_dbus(iface)
+        except Exception:
+            pass
+
+    fs_profiles = _list_buteo_calendar_profiles_from_fs()
+    if fs_profiles:
+        return fs_profiles
+
     profiles: List[str] = []
     if shutil.which("dbus-send") is None:
         return profiles
@@ -181,7 +306,8 @@ def _list_buteo_calendar_profiles() -> List[str]:
                 "--print-reply",
                 "--dest=com.meego.msyncd",
                 "/synchronizer",
-                "com.meego.msyncd.allVisibleSyncProfiles",
+                "com.meego.msyncd.syncProfilesByType",
+                "string:sync",
             ],
             capture_output=True,
             text=True,
@@ -189,16 +315,27 @@ def _list_buteo_calendar_profiles() -> List[str]:
         )
         if proc.returncode != 0:
             return profiles
-        xml_blobs = re.findall(r'string "(<profile[\s\S]*?</profile>)"', proc.stdout)
-        for blob in xml_blobs:
-            unescaped = blob.replace('\\"', '"')
-            name_m = re.search(r'<profile[^>]*\bname="([^"]+)"', unescaped)
-            if not name_m:
+        for prof_name in re.findall(r'string "([^"]+)"', proc.stdout):
+            if not any(tok in prof_name.lower() for tok in _BUTEO_CALENDAR_TOKENS):
                 continue
-            prof_name = name_m.group(1)
-            lowered = (prof_name + " " + unescaped).lower()
-            if any(tok in lowered for tok in ("caldav", "calendar", "google.calendars", "sync_calendars")):
-                if 'enabled="false"' not in unescaped.lower():
+            p2 = subprocess.run(
+                [
+                    "dbus-send",
+                    "--session",
+                    "--print-reply",
+                    "--dest=com.meego.msyncd",
+                    "/synchronizer",
+                    "com.meego.msyncd.syncProfile",
+                    f"string:{prof_name}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=6,
+            )
+            if p2.returncode == 0:
+                m = re.search(r'string "([\s\S]*)"\s*$', p2.stdout)
+                xml_str = m.group(1).replace('\\"', '"') if m else p2.stdout
+                if _is_enabled_calendar_profile_xml(prof_name, xml_str):
                     profiles.append(prof_name)
     except Exception:
         pass
@@ -206,10 +343,44 @@ def _list_buteo_calendar_profiles() -> List[str]:
 
 
 def trigger_buteo_sync() -> Dict[str, Any]:
-    """Trigger Sailfish OS Buteo sync for active calendar accounts in a worker thread."""
+    """Trigger Sailfish OS Buteo sync for active calendar accounts in a worker thread (Sailjail-safe via python-dbus)."""
     def _worker() -> None:
+        if dbus is not None:
+            try:
+                bus = dbus.SessionBus()
+                obj = bus.get_object("com.meego.msyncd", "/synchronizer")
+                iface = dbus.Interface(obj, "com.meego.msyncd")
+                profiles = _list_buteo_calendar_profiles_dbus(iface)
+                if not profiles:
+                    _emit("syncFinished", {"ok": True, "count": 0, "profiles": []})
+                    return
+
+                started: List[str] = []
+                last_err = ""
+                for prof in profiles:
+                    try:
+                        res = bool(iface.startSync(prof))
+                        if res:
+                            started.append(prof)
+                    except Exception as exc:
+                        last_err = str(exc)
+                        continue
+
+                if started:
+                    _emit("syncFinished", {"ok": True, "count": len(started), "profiles": started})
+                elif last_err:
+                    _emit("syncFinished", {"ok": False, "count": 0, "error": last_err})
+                else:
+                    # Sync may already be running for the profile
+                    _emit("syncFinished", {"ok": True, "count": len(profiles), "profiles": profiles})
+                return
+            except Exception as exc:
+                if shutil.which("dbus-send") is None:
+                    _emit("syncFinished", {"ok": False, "count": 0, "error": str(exc)})
+                    return
+
         if shutil.which("dbus-send") is None:
-            _emit("syncFinished", {"ok": False, "count": 0, "error": "dbus-send unavailable"})
+            _emit("syncFinished", {"ok": False, "count": 0, "error": "D-Bus client unavailable"})
             return
 
         profiles = _list_buteo_calendar_profiles()
@@ -217,7 +388,7 @@ def trigger_buteo_sync() -> Dict[str, Any]:
             _emit("syncFinished", {"ok": True, "count": 0, "profiles": []})
             return
 
-        started: List[str] = []
+        started = []
         for prof in profiles:
             try:
                 proc = subprocess.run(
