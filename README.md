@@ -18,6 +18,22 @@ This repository is the **Alpha testing channel** for **Tech-Calendar** (`harbour
 ### About Tech-Calendar
 A native Sailfish OS Silica calendar built on `org.nemomobile.calendar` (`mKCal`), offering Agenda, Month, 3-Day, Week, and Day views alongside two-way sync with existing Sailfish OS Google Calendar and CalDAV accounts plus native reminders.
 
+## Complete Uninstall (`uninstall.sh`)
+
+Every installation ships with a dedicated clean uninstaller ([`uninstall.sh`](uninstall.sh)) installed to `/usr/share/harbour-tech-calendar/uninstall.sh`. By default it removes **everything** belonging to Tech-Calendar — system files, desktop entry, icons, D-Bus service, the TechApps Settings plugin (plus the shared TechApps hub if no other TechApps remain), and all per-user config, cache, and Sailjail directories. Native Sailfish OS `mKCal` calendars are never deleted.
+
+```bash
+# Complete clean uninstall directly on Sailfish OS (removes app + all user settings/cache):
+devel-su sh /usr/share/harbour-tech-calendar/uninstall.sh
+
+# Or from the cloned repository (local or remote over SSH):
+devel-su sh uninstall.sh
+sh uninstall.sh defaultuser@192.168.2.15
+
+# Remove only system files while preserving user preferences:
+devel-su sh /usr/share/harbour-tech-calendar/uninstall.sh --keep-data
+```
+
 ## Built with AI & Vibe Coding
 
 Tech-Calendar is built collaboratively through human-guided vibe coding with **Antigravity (Google DeepMind)**.
